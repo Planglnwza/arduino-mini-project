@@ -1,8 +1,7 @@
 /*
  * ==========================================
- *  ESP32 RFID Door Lock - Complete
- *  Blynk + Firebase Edition
- *  Dynamic Card Management (เพิ่ม/ลบบัตรได้)
+ *  ESP32 RFID Door Lock - OPTIMIZED
+ *  Memory Optimized + Simple Card Load
  * ==========================================
  */
 
@@ -47,9 +46,9 @@ char blynk_auth[] = BLYNK_AUTH_TOKEN;
 #define VPIN_UPTIME          V6
 #define VPIN_DOOR_LED        V7
 #define VPIN_TOTAL_LOGS      V8
-#define VPIN_ADD_CARD_MODE   V9   // 🆕 โหมดเพิ่มบัตร
-#define VPIN_DELETE_CARD_MODE V10 // 🆕 โหมดลบบัตร
-#define VPIN_CARD_COUNT      V11  // 🆕 จำนวนบัตร
+#define VPIN_ADD_CARD_MODE   V9
+#define VPIN_DELETE_CARD_MODE V10
+#define VPIN_CARD_COUNT      V11
 
 // ========== Firebase ==========
 #define API_KEY      "AIzaSyD-XzXW0wAFHoHGBEBLe7icBhuX3PCrbbA"
@@ -69,15 +68,16 @@ FirebaseAuth auth;
 FirebaseConfig config;
 BlynkTimer timer;
 
-// ========== Dynamic Card Storage (เก็บในหน่วยความจำ) ==========
+// ========== Dynamic Card Storage ==========
 struct CardInfo {
   String uid;
   String name;
 };
 
-const int MAX_CARDS = 50;  // จำนวนบัตรสูงสุด
+// 🆕 ลด MAX_CARDS จาก 50 → 10
+const int MAX_CARDS = 10;  // ลดเพื่อประหยัด Memory
 CardInfo authorizedCards[MAX_CARDS];
-int cardCount = 0;  // จำนวนบัตรปัจจุบัน
+int cardCount = 0;
 
 // ========== Settings ==========
 const int LOCK_ANGLE   = 85;
@@ -85,23 +85,20 @@ const int UNLOCK_ANGLE = 180;
 const int UNLOCK_DURATION  = 6000;
 
 // ========== Card Management Mode ==========
-bool addCardMode = false;     // โหมดเพิ่มบัตร
-bool deleteCardMode = false;  // โหมดลบบัตร
-String pendingCardUID = "";   // UID ที่รอบันทึก
+bool addCardMode = false;
+bool deleteCardMode = false;
+String pendingCardUID = "";
 
 // ========== Connection Management ==========
 unsigned long lastWiFiCheck      = 0;
-unsigned long lastFirebaseCheck  = 0;
 unsigned long lastMemoryCheck    = 0;
 unsigned long lastBlynkUpdate    = 0;
 
 const unsigned long WIFI_CHECK_INTERVAL     = 30000;
-const unsigned long FIREBASE_CHECK_INTERVAL = 60000;
 const unsigned long MEMORY_CHECK_INTERVAL   = 10000;
-const unsigned long BLYNK_UPDATE_INTERVAL   = 2000;
+const unsigned long BLYNK_UPDATE_INTERVAL   = 5000;  // 🆕 เพิ่มจาก 2000 → 5000
 
 int wifiReconnectCount = 0;
-int firebaseReconnectCount = 0;
 
 // ========== State ==========
 bool isDoorOpen = false;
@@ -129,7 +126,6 @@ BLYNK_WRITE(VPIN_UNLOCK_BTN) {
   }
 }
 
-// 🆕 โหมดเพิ่มบัตร
 BLYNK_WRITE(VPIN_ADD_CARD_MODE) {
   int value = param.asInt();
   
@@ -138,7 +134,6 @@ BLYNK_WRITE(VPIN_ADD_CARD_MODE) {
     deleteCardMode = false;
     
     Serial.println("\n➕ Add Card Mode: ON");
-    Serial.println("   Scan a new card to add...");
     
     lcd.clear();
     lcd.setCursor(0, 0);
@@ -151,14 +146,11 @@ BLYNK_WRITE(VPIN_ADD_CARD_MODE) {
     Blynk.virtualWrite(VPIN_DELETE_CARD_MODE, 0);
   } else {
     addCardMode = false;
-    
     Serial.println("➕ Add Card Mode: OFF");
-    
     showWelcomeScreen();
   }
 }
 
-// 🆕 โหมดลบบัตร
 BLYNK_WRITE(VPIN_DELETE_CARD_MODE) {
   int value = param.asInt();
   
@@ -167,7 +159,6 @@ BLYNK_WRITE(VPIN_DELETE_CARD_MODE) {
     addCardMode = false;
     
     Serial.println("\n🗑️ Delete Card Mode: ON");
-    Serial.println("   Scan a card to delete...");
     
     lcd.clear();
     lcd.setCursor(0, 0);
@@ -180,9 +171,7 @@ BLYNK_WRITE(VPIN_DELETE_CARD_MODE) {
     Blynk.virtualWrite(VPIN_ADD_CARD_MODE, 0);
   } else {
     deleteCardMode = false;
-    
     Serial.println("🗑️ Delete Card Mode: OFF");
-    
     showWelcomeScreen();
   }
 }
@@ -204,7 +193,7 @@ void updateBlynkDashboard() {
     Blynk.virtualWrite(VPIN_MEMORY, ESP.getFreeHeap() / 1024);
     Blynk.virtualWrite(VPIN_UPTIME, millis() / 1000);
     Blynk.virtualWrite(VPIN_TOTAL_LOGS, totalLogIndex);
-    Blynk.virtualWrite(VPIN_CARD_COUNT, cardCount);  // 🆕 จำนวนบัตร
+    Blynk.virtualWrite(VPIN_CARD_COUNT, cardCount);
   }
 }
 
@@ -277,74 +266,94 @@ void beepSuccess() {
 //      🔑 DYNAMIC CARD MANAGEMENT
 // ====================================
 
-// โหลดบัตรทั้งหมดจาก Firebase
+// 🆕 ฟังก์ชันโหลดแบบ Simple (ไม่ใช้ JSON)
 void loadCardsFromFirebase() {
   if (!Firebase.ready()) {
     Serial.println("⚠️ Firebase not ready, using default card");
     
-    // ใช้บัตรเริ่มต้น
     authorizedCards[0].uid = "CA:9D:6A:06";
     authorizedCards[0].name = "Plang";
     cardCount = 1;
     return;
   }
 
-  Serial.println("\n📥 Loading cards from Firebase...");
+  Serial.println("\n📥 Loading cards (Simple method)...");
   
   lcd.clear();
   lcd.setCursor(0, 0);
   lcd.print("Loading Cards..");
 
-  if (Firebase.RTDB.getJSON(&fbdo, "/cards")) {
-    FirebaseJson json = fbdo.jsonObject();
-    FirebaseJsonData result;
+  // 🆕 ตรวจสอบ Memory
+  size_t freeHeap = ESP.getFreeHeap();
+  Serial.println("   💾 Memory: " + String(freeHeap / 1024) + " KB");
+  
+  if (freeHeap < 150000) {
+    Serial.println("   ⚠️ Low Memory! Restarting...");
+    delay(2000);
+    ESP.restart();
+  }
+
+  cardCount = 0;
+  
+  // 🆕 โหลดทีละ Index (ไม่ใช้ JSON)
+  for (int i = 0; i < MAX_CARDS; i++) {
+    String uidPath = "/cards/" + String(i) + "/uid";
+    String namePath = "/cards/" + String(i) + "/name";
     
-    cardCount = 0;
-    
-    // วนอ่านบัตรทั้งหมด
-    for (int i = 0; i < MAX_CARDS; i++) {
-      String uidPath = String(i) + "/uid";
-      String namePath = String(i) + "/name";
+    // อ่าน UID
+    if (Firebase.RTDB.getString(&fbdo, uidPath)) {
+      String uid = fbdo.stringData();
       
-      if (json.get(result, uidPath)) {
-        String uid = result.stringValue;
+      delay(100); // รอ
+      
+      // อ่าน Name
+      if (Firebase.RTDB.getString(&fbdo, namePath)) {
+        String name = fbdo.stringData();
         
-        if (json.get(result, namePath)) {
-          String name = result.stringValue;
-          
-          authorizedCards[cardCount].uid = uid;
-          authorizedCards[cardCount].name = name;
-          cardCount++;
-          
-          Serial.println("   ✅ [" + String(cardCount-1) + "] " + name + " (" + uid + ")");
-        }
-      } else {
-        break;  // ไม่มีบัตรแล้ว
+        authorizedCards[cardCount].uid = uid;
+        authorizedCards[cardCount].name = name;
+        cardCount++;
+        
+        Serial.println("   ✅ [" + String(cardCount-1) + "] " + name + " (" + uid + ")");
       }
+    } else {
+      Serial.println("   ⏹️ No card at index " + String(i));
+      break; // ไม่มีบัตรแล้ว
     }
     
-    Serial.println("   📊 Total cards: " + String(cardCount));
-    
-    lcd.setCursor(0, 1);
-    lcd.print("Cards: " + String(cardCount) + "       ");
-    
-  } else {
-    Serial.println("   ⚠️ No cards in database, using default");
-    
-    // ใช้บัตรเริ่มต้น
-    authorizedCards[0].uid = "CA:9D:6A:06";
-    authorizedCards[0].name = "Plang";
-    cardCount = 1;
-    
-    // บันทึกบัตรเริ่มต้นลง Firebase
-    saveCardToFirebase(authorizedCards[0].uid, authorizedCards[0].name, 0);
+    delay(100); // รอระหว่าง query
   }
+  
+  Serial.println("   📊 Total cards: " + String(cardCount));
+  
+  lcd.setCursor(0, 1);
+  lcd.print("Cards: " + String(cardCount) + "       ");
   
   delay(1500);
 }
 
-// เพิ่มบัตรใหม่
 void addNewCard(String uid, String name) {
+  // ตรวจสอบบัตรซ้ำ
+  int existingIndex = findCardIndex(uid);
+  
+  if (existingIndex != -1) {
+    Serial.println("❌ Card already exists!");
+    
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print(" CARD EXISTS!  ");
+    lcd.setCursor(0, 1);
+    lcd.print(authorizedCards[existingIndex].name.substring(0, 14));
+    
+    beepError();
+    delay(2000);
+    
+    addCardMode = false;
+    Blynk.virtualWrite(VPIN_ADD_CARD_MODE, 0);
+    showWelcomeScreen();
+    return;
+  }
+  
   if (cardCount >= MAX_CARDS) {
     Serial.println("❌ Card limit reached! (" + String(MAX_CARDS) + ")");
     
@@ -356,6 +365,10 @@ void addNewCard(String uid, String name) {
     
     beepError();
     delay(2000);
+    
+    addCardMode = false;
+    Blynk.virtualWrite(VPIN_ADD_CARD_MODE, 0);
+    showWelcomeScreen();
     return;
   }
 
@@ -374,11 +387,15 @@ void addNewCard(String uid, String name) {
     lcd.setCursor(0, 0);
     lcd.print(" CARD ADDED!   ");
     lcd.setCursor(0, 1);
-    lcd.print(" " + name + "        ");
+    lcd.print(" " + name.substring(0, 14) + "  ");
     
     beepSuccess();
     
     sendBlynkNotification("Card Added", name + " - " + uid);
+    
+    // 🆕 ไม่โหลดใหม่ (เพราะเพิ่มในหน่วยความจำแล้ว)
+    Serial.println("\n✅ Card ready to use!");
+    
     updateBlynkDashboard();
     
   } else {
@@ -393,14 +410,12 @@ void addNewCard(String uid, String name) {
   
   delay(2000);
   
-  // ปิดโหมดเพิ่มบัตร
   addCardMode = false;
   Blynk.virtualWrite(VPIN_ADD_CARD_MODE, 0);
   
   showWelcomeScreen();
 }
 
-// ลบบัตร
 void deleteCard(String uid) {
   int index = findCardIndex(uid);
   
@@ -427,16 +442,15 @@ void deleteCard(String uid) {
   Serial.println("\n🗑️ Deleting card...");
   Serial.println("   [" + String(index) + "] " + deletedName + " (" + uid + ")");
 
-  // ลบจาก Firebase
   if (deleteCardFromFirebase(index)) {
     
-    // ลบจากหน่วยความจำ (shift array)
+    // ลบจากหน่วยความจำ
     for (int i = index; i < cardCount - 1; i++) {
       authorizedCards[i] = authorizedCards[i + 1];
     }
     cardCount--;
     
-    // อัปเดต Firebase ทั้งหมดใหม่
+    // อัปเดต Firebase
     rebuildCardsInFirebase();
     
     Serial.println("   ✅ Card Deleted!");
@@ -445,7 +459,7 @@ void deleteCard(String uid) {
     lcd.setCursor(0, 0);
     lcd.print(" CARD DELETED! ");
     lcd.setCursor(0, 1);
-    lcd.print(" " + deletedName + "        ");
+    lcd.print(" " + deletedName.substring(0, 14) + "  ");
     
     beepSuccess();
     
@@ -464,52 +478,76 @@ void deleteCard(String uid) {
   
   delay(2000);
   
-  // ปิดโหมดลบบัตร
   deleteCardMode = false;
   Blynk.virtualWrite(VPIN_DELETE_CARD_MODE, 0);
   
   showWelcomeScreen();
 }
 
-// บันทึกบัตรลง Firebase
 bool saveCardToFirebase(String uid, String name, int index) {
-  if (!Firebase.ready()) return false;
+  if (!Firebase.ready()) {
+    Serial.println("❌ Firebase not ready!");
+    return false;
+  }
 
   String path = "/cards/" + String(index);
   
+  Serial.println("\n💾 Saving to Firebase...");
+  Serial.println("   Path: " + path);
+  Serial.println("   UID: " + uid);
+  Serial.println("   Name: " + name);
+  
   bool success = true;
   success &= Firebase.RTDB.setString(&fbdo, path + "/uid", uid);
+  delay(200);
   success &= Firebase.RTDB.setString(&fbdo, path + "/name", name);
+  delay(200);
+  
+  if (success) {
+    Serial.println("   ✅ Saved successfully!");
+  } else {
+    Serial.println("   ❌ Save failed!");
+    Serial.println("   Error: " + fbdo.errorReason());
+  }
   
   return success;
 }
 
-// ลบบัตรจาก Firebase
 bool deleteCardFromFirebase(int index) {
   if (!Firebase.ready()) return false;
 
   String path = "/cards/" + String(index);
-  return Firebase.RTDB.deleteNode(&fbdo, path);
+  
+  Serial.println("\n🗑️ Deleting from Firebase: " + path);
+  
+  bool result = Firebase.RTDB.deleteNode(&fbdo, path);
+  
+  if (result) {
+    Serial.println("   ✅ Deleted successfully!");
+  } else {
+    Serial.println("   ❌ Delete failed!");
+    Serial.println("   Error: " + fbdo.errorReason());
+  }
+  
+  return result;
 }
 
-// สร้างโครงสร้างบัตรใหม่ใน Firebase (หลังลบ)
 void rebuildCardsInFirebase() {
   if (!Firebase.ready()) return;
 
   Serial.println("   🔄 Rebuilding cards in Firebase...");
   
-  // ลบทั้งหมดก่อน
   Firebase.RTDB.deleteNode(&fbdo, "/cards");
+  delay(500);
   
-  // บันทึกใหม่ทั้งหมด
   for (int i = 0; i < cardCount; i++) {
     saveCardToFirebase(authorizedCards[i].uid, authorizedCards[i].name, i);
+    delay(200);
   }
   
   Serial.println("   ✅ Rebuild complete!");
 }
 
-// หาตำแหน่งบัตรจาก UID
 int findCardIndex(String uid) {
   for (int i = 0; i < cardCount; i++) {
     if (authorizedCards[i].uid == uid) {
@@ -519,7 +557,6 @@ int findCardIndex(String uid) {
   return -1;
 }
 
-// ตรวจสอบว่าบัตรอยู่ในระบบไหม
 String getCardName(String uid) {
   for (int i = 0; i < cardCount; i++) {
     if (authorizedCards[i].uid == uid) {
@@ -543,15 +580,12 @@ void checkMemory() {
     
     Serial.println("\n📊 Memory: " + String(freeHeap / 1024) + " KB");
     
-    if (freeHeap < 50000) {
-      Serial.println("   ⚠️ LOW MEMORY!");
+    // 🆕 Restart ถ้า Memory ต่ำเกินไป
+    if (freeHeap < 120000) {
+      Serial.println("   ⚠️ CRITICAL MEMORY! Restarting...");
       beepError();
-      
-      Firebase.reset(&config);
-      delay(1000);
-      Firebase.begin(&config, &auth);
-      
-      Serial.println("   🔄 Firebase Reset");
+      delay(2000);
+      ESP.restart();
     }
   }
 }
@@ -585,56 +619,11 @@ void checkWiFiConnection() {
       if (WiFi.status() == WL_CONNECTED) {
         Firebase.reconnectWiFi(true);
         Blynk.connect();
-        syncNTP();
       }
       
       showWelcomeScreen();
     } else {
       Serial.println("✅ WiFi OK (" + String(WiFi.RSSI()) + " dBm)");
-    }
-  }
-}
-
-// ====================================
-//      🔥 FIREBASE CONNECTION MANAGER
-// ====================================
-
-void checkFirebaseConnection() {
-  unsigned long now = millis();
-  
-  if (now - lastFirebaseCheck >= FIREBASE_CHECK_INTERVAL) {
-    lastFirebaseCheck = now;
-    
-    if (!Firebase.ready()) {
-      Serial.println("\n⚠️ Firebase Lost! Reconnecting...");
-      firebaseReconnectCount++;
-      
-      lcd.clear();
-      lcd.setCursor(0, 0);
-      lcd.print("Firebase Lost! ");
-      lcd.setCursor(0, 1);
-      lcd.print("Reconnecting...");
-      
-      beepError();
-      
-      Firebase.reset(&config);
-      delay(1000);
-      
-      Firebase.signUp(&config, &auth, "", "");
-      Firebase.begin(&config, &auth);
-      Firebase.reconnectWiFi(true);
-      
-      delay(2000);
-      
-      if (Firebase.ready()) {
-        Serial.println("   ✅ Firebase OK!");
-      } else {
-        Serial.println("   ❌ Firebase Failed!");
-      }
-      
-      showWelcomeScreen();
-    } else {
-      Serial.println("✅ Firebase OK");
     }
   }
 }
@@ -673,16 +662,10 @@ void buttonOpen() {
   
   updateBlynkDashboard();
 
-  sendBlynkNotification("Exit Button", "Door opened from exit button");
-
   delay(UNLOCK_DURATION);
 
   myServo.write(LOCK_ANGLE);
   isDoorOpen = false;
-  
-  if (Firebase.ready()) {
-    Firebase.RTDB.setString(&fbdo, "/door/status", "locked");
-  }
   
   updateBlynkDashboard();
 
@@ -699,9 +682,11 @@ void setup() {
   Serial.begin(115200);
 
   Serial.println("\n╔════════════════════════════════════════╗");
-  Serial.println("║  ESP32 RFID Door Lock System          ║");
-  Serial.println("║  Dynamic Card Management              ║");
+  Serial.println("║  ESP32 RFID Door Lock - OPTIMIZED    ║");
   Serial.println("╚════════════════════════════════════════╝\n");
+
+  // 🆕 แสดง Memory เริ่มต้น
+  Serial.println("📊 Initial Memory: " + String(ESP.getFreeHeap() / 1024) + " KB");
 
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
@@ -718,14 +703,6 @@ void setup() {
   byte version = rfid.PCD_ReadRegister(MFRC522::VersionReg);
   Serial.print("RC522: 0x");
   Serial.println(version, HEX);
-  
-  if (version == 0x82) {
-    Serial.println("   ⚠️ RC522 Clone");
-  } else if (version == 0x91 || version == 0x92) {
-    Serial.println("   ✅ Original MFRC522");
-  } else if (version == 0x00 || version == 0xFF) {
-    Serial.println("   ❌ RC522 Error!");
-  }
 
   lcd.init();
   lcd.backlight();
@@ -769,8 +746,11 @@ void setup() {
   syncNTP();
   initFirebase();
   
-  // 🆕 โหลดบัตรจาก Firebase
+  Serial.println("\n📊 Memory before loading cards: " + String(ESP.getFreeHeap() / 1024) + " KB");
+  
   loadCardsFromFirebase();
+  
+  Serial.println("📊 Memory after loading cards: " + String(ESP.getFreeHeap() / 1024) + " KB");
   
   timer.setInterval(BLYNK_UPDATE_INTERVAL, updateBlynkDashboard);
 
@@ -778,14 +758,10 @@ void setup() {
   beepGranted();
   
   Serial.println("\n✅ System Ready!");
-  Serial.println("\n💡 Features:");
-  Serial.println("   - Dynamic Card Management ✅");
-  Serial.println("   - Add Card via Blynk ✅");
-  Serial.println("   - Delete Card via Blynk ✅");
-  Serial.println("   - Total Cards: " + String(cardCount) + "\n");
+  Serial.println("   - Total Cards: " + String(cardCount));
+  Serial.println("   - Free Memory: " + String(ESP.getFreeHeap() / 1024) + " KB\n");
   
   lastWiFiCheck = millis();
-  lastFirebaseCheck = millis();
   lastMemoryCheck = millis();
   
   updateBlynkDashboard();
@@ -801,8 +777,7 @@ void loop() {
   
   checkMemory();
   checkWiFiConnection();
-  checkFirebaseConnection();
-  checkFirebaseCommand();
+  // 🆕 ปิด checkFirebaseConnection เพื่อประหยัด Memory
   checkExitButton();
 
   if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) {
@@ -813,31 +788,36 @@ void loop() {
 
   Serial.println("\n🔖 Card: " + uidStr);
 
-  // 🆕 ตรวจสอบโหมด
   if (addCardMode) {
-    // โหมดเพิ่มบัตร
-    lcd.clear();
-    lcd.setCursor(0, 0);
-    lcd.print(" ENTER NAME:   ");
-    lcd.setCursor(0, 1);
-    lcd.print(" Use Blynk App ");
+    // ตรวจสอบบัตรซ้ำ
+    if (findCardIndex(uidStr) != -1) {
+      Serial.println("⚠️ Card already exists!");
+      
+      lcd.clear();
+      lcd.setCursor(0, 0);
+      lcd.print(" CARD EXISTS!  ");
+      lcd.setCursor(0, 1);
+      lcd.print(getCardName(uidStr).substring(0, 14));
+      
+      beepError();
+      delay(2000);
+      
+      addCardMode = false;
+      Blynk.virtualWrite(VPIN_ADD_CARD_MODE, 0);
+      showWelcomeScreen();
+      
+      rfid.PICC_HaltA();
+      rfid.PCD_StopCrypto1();
+      return;
+    }
     
-    pendingCardUID = uidStr;
-    
-    // ให้ผู้ใช้ใส่ชื่อผ่าน Blynk App
-    Blynk.virtualWrite(VPIN_CARD_UID, uidStr);
-    sendBlynkNotification("New Card Scanned", "UID: " + uidStr + " - Please enter name via app");
-    
-    // ใส่ชื่อชั่วคราว (หรือให้ผู้ใช้แก้ทาง Firebase)
-    String tempName = "Card_" + uidStr.substring(0, 5);
+    String tempName = "Card_" + uidStr;
     addNewCard(uidStr, tempName);
     
   } else if (deleteCardMode) {
-    // โหมดลบบัตร
     deleteCard(uidStr);
     
   } else {
-    // โหมดปกติ - ตรวจสอบการเข้า
     String cardName = getCardName(uidStr);
 
     if (cardName != "") {
@@ -865,18 +845,21 @@ void initFirebase() {
   config.database_url = DATABASE_URL;
   config.token_status_callback = tokenStatusCallback;
   
-  config.timeout.serverResponse = 10 * 1000;
-  config.timeout.socketConnection = 10 * 1000;
+  // 🆕 เพิ่ม Timeout
+  config.timeout.serverResponse = 30 * 1000;
+  config.timeout.socketConnection = 30 * 1000;
   
   Firebase.reconnectWiFi(true);
   Firebase.signUp(&config, &auth, "", "");
   Firebase.begin(&config, &auth);
 
-  delay(2000);
+  delay(3000); // รอให้ Connect
 
   if (Firebase.ready()) {
     Firebase.RTDB.setString(&fbdo, "/door/status", "locked");
+    delay(300);
     Firebase.RTDB.setString(&fbdo, "/door/command", "none");
+    delay(300);
 
     if (Firebase.RTDB.getInt(&fbdo, "/logIndex/granted")) {
       grantedLogIndex = fbdo.intData();
@@ -885,6 +868,7 @@ void initFirebase() {
       grantedLogIndex = 0;
       Firebase.RTDB.setInt(&fbdo, "/logIndex/granted", 0);
     }
+    delay(300);
 
     if (Firebase.RTDB.getInt(&fbdo, "/logIndex/denied")) {
       deniedLogIndex = fbdo.intData();
@@ -893,6 +877,7 @@ void initFirebase() {
       deniedLogIndex = 0;
       Firebase.RTDB.setInt(&fbdo, "/logIndex/denied", 0);
     }
+    delay(300);
 
     if (Firebase.RTDB.getInt(&fbdo, "/logIndex/total")) {
       totalLogIndex = fbdo.intData();
@@ -901,14 +886,15 @@ void initFirebase() {
       totalLogIndex = 0;
       Firebase.RTDB.setInt(&fbdo, "/logIndex/total", 0);
     }
+    delay(300);
 
     Serial.println("   ✅ Firebase OK!");
     lcd.setCursor(0, 1);
     lcd.print("Firebase OK!   ");
   } else {
-    Serial.println("   ⚠️ Firebase Warning");
+    Serial.println("   ❌ Firebase Failed!");
     lcd.setCursor(0, 1);
-    lcd.print("Firebase Retry ");
+    lcd.print("Firebase Failed");
   }
 
   delay(1500);
@@ -948,22 +934,30 @@ void logToFirebase(String name, String uid, String status, String method) {
 
   bool success = true;
   success &= Firebase.RTDB.setString(&fbdo, path + "/datetime", getDateTimeString());
+  delay(200);
   success &= Firebase.RTDB.setString(&fbdo, path + "/name", name);
+  delay(200);
   success &= Firebase.RTDB.setString(&fbdo, path + "/uid", uid);
+  delay(200);
   success &= Firebase.RTDB.setString(&fbdo, path + "/status", status);
+  delay(200);
   success &= Firebase.RTDB.setString(&fbdo, path + "/method", method);
+  delay(200);
 
   if (success) {
     if (status == "GRANTED" || status == "OPENED") {
       grantedLogIndex++;
       Firebase.RTDB.setInt(&fbdo, "/logIndex/granted", grantedLogIndex);
+      delay(200);
     } else if (status == "DENIED") {
       deniedLogIndex++;
       Firebase.RTDB.setInt(&fbdo, "/logIndex/denied", deniedLogIndex);
+      delay(200);
     }
 
     totalLogIndex++;
     Firebase.RTDB.setInt(&fbdo, "/logIndex/total", totalLogIndex);
+    delay(200);
 
     String doorStatus = (status == "GRANTED" || status == "OPENED") ? "unlocked" : "locked";
     Firebase.RTDB.setString(&fbdo, "/door/status", doorStatus);
@@ -1050,7 +1044,7 @@ void accessGranted(String uid, String name) {
   lcd.setCursor(0, 0);
   lcd.print(" ACCESS GRANTED");
   lcd.setCursor(0, 1);
-  lcd.print("Welcome " + name);
+  lcd.print("Welcome " + name.substring(0, 14));
 
   delay(1000);
 
@@ -1071,10 +1065,6 @@ void accessGranted(String uid, String name) {
 
   myServo.write(LOCK_ANGLE);
   isDoorOpen = false;
-  
-  if (Firebase.ready()) {
-    Firebase.RTDB.setString(&fbdo, "/door/status", "locked");
-  }
   
   updateBlynkDashboard();
 
@@ -1133,10 +1123,6 @@ void blynkRemoteOpen() {
   myServo.write(LOCK_ANGLE);
   isDoorOpen = false;
   
-  if (Firebase.ready()) {
-    Firebase.RTDB.setString(&fbdo, "/door/status", "locked");
-  }
-  
   updateBlynkDashboard();
 
   showWelcomeScreen();
@@ -1169,10 +1155,6 @@ void firebaseRemoteOpen() {
 
   myServo.write(LOCK_ANGLE);
   isDoorOpen = false;
-  
-  if (Firebase.ready()) {
-    Firebase.RTDB.setString(&fbdo, "/door/status", "locked");
-  }
   
   updateBlynkDashboard();
 
@@ -1210,5 +1192,5 @@ void showWelcomeScreen() {
   lcd.setCursor(0, 0);
   lcd.print("  Door Locked  ");
   lcd.setCursor(0, 1);
-  lcd.print(" Scan Your Card");  // ✅ ใหม่
+  lcd.print(" Scan Your Card");
 }
